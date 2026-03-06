@@ -53,7 +53,7 @@ if Sentry.OpenTelemetry.VersionChecker.tracing_compatible?() do
       child_span_records =
         span_record.span_id
         |> SpanStorage.get_child_spans()
-        |> Enum.filter(&span_complete?/1)
+        |> then(&select_transaction_child_spans(span_record.span_id, &1))
 
       transaction = build_transaction(span_record, child_span_records)
 
@@ -80,6 +80,31 @@ if Sentry.OpenTelemetry.VersionChecker.tracing_compatible?() do
         )
 
       result
+    end
+
+    @doc false
+    @spec select_transaction_child_spans(String.t(), [SpanRecord.t()]) :: [SpanRecord.t()]
+    def select_transaction_child_spans(root_span_id, descendants) do
+      descendants_by_parent = Enum.group_by(descendants, & &1.parent_span_id)
+
+      root_span_id
+      |> completed_branch_descendants(descendants_by_parent)
+      |> Enum.sort_by(& &1.start_time)
+    end
+
+    defp completed_branch_descendants(parent_span_id, descendants_by_parent) do
+      descendants_by_parent
+      |> Map.get(parent_span_id, [])
+      |> Enum.flat_map(fn child_span_record ->
+        if span_complete?(child_span_record) do
+          [
+            child_span_record
+            | completed_branch_descendants(child_span_record.span_id, descendants_by_parent)
+          ]
+        else
+          []
+        end
+      end)
     end
 
     defp span_complete?(span_record), do: not is_nil(span_record.end_time)

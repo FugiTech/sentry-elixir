@@ -166,12 +166,7 @@ if Sentry.OpenTelemetry.VersionChecker.tracing_compatible?() do
     def remove_child_spans(parent_span_id, opts) do
       table_name = Keyword.get(opts, :table_name, default_table_name())
 
-      :ets.match_object(table_name, {{:child_span, parent_span_id, :_}, :_, :_})
-      |> Enum.each(fn {key, span_data, _stored_at} ->
-        if span_data.end_time != nil do
-          :ets.delete(table_name, key)
-        end
-      end)
+      remove_completed_descendants(parent_span_id, table_name)
 
       :ok
     end
@@ -209,6 +204,16 @@ if Sentry.OpenTelemetry.VersionChecker.tracing_compatible?() do
       ]
 
       :ets.select_delete(table_name, child_match_spec)
+    end
+
+    defp remove_completed_descendants(parent_span_id, table_name) do
+      :ets.match_object(table_name, {{:child_span, parent_span_id, :_}, :_, :_})
+      |> Enum.each(fn {key, span_data, _stored_at} ->
+        if span_data.end_time != nil do
+          :ets.delete(table_name, key)
+          remove_completed_descendants(span_data.span_id, table_name)
+        end
+      end)
     end
 
     defp default_table_name do
