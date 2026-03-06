@@ -235,7 +235,7 @@ defmodule Sentry.Event do
       event_id: UUID.uuid4_hex(),
       exception: List.wrap(coerce_exception(exception, stacktrace, message, handled?)),
       extra: extra,
-      fingerprint: Keyword.fetch!(opts, :fingerprint),
+      fingerprint: normalize_fingerprint(Keyword.fetch!(opts, :fingerprint)),
       level: Keyword.fetch!(opts, :level),
       message: message && build_message_interface(message, opts),
       modules: :persistent_term.get({:sentry, :loaded_applications}),
@@ -274,6 +274,14 @@ defmodule Sentry.Event do
     else
       %Interfaces.Message{formatted: raw_message}
     end
+  end
+
+  defp normalize_fingerprint(fingerprint) when is_list(fingerprint) do
+    Enum.map(fingerprint, &normalize_fingerprint_component/1)
+  end
+
+  defp normalize_fingerprint_component(component) when is_binary(component) do
+    Regex.replace(~r/#PID<[^>]+>/, component, "#PID<...>")
   end
 
   # Made public for testing.
