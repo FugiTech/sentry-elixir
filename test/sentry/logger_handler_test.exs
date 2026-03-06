@@ -354,6 +354,26 @@ defmodule Sentry.LoggerHandlerTest do
       assert Enum.find(stacktrace.frames, &(&1.function == "GenServer.call/3"))
     end
 
+    test "sanitizes pids out of GenServer call fingerprints",
+         %{sender_ref: ref, test_genserver: test_genserver} do
+      {pid, monitor_ref} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor_ref, _, _, _}
+
+      run_and_catch_exit(test_genserver, fn ->
+        GenServer.call(pid, {:send_exit_signal, self(), {:shutdown, :process_redistribution}})
+      end)
+
+      assert_receive {^ref, event}
+
+      assert event.fingerprint == [
+               "noproc",
+               "genserver_call",
+               "{:send_exit_signal, #PID<...>, {:shutdown, :process_redistribution}}"
+             ]
+
+      refute Enum.any?(event.fingerprint, &String.contains?(&1, inspect(self())))
+    end
+
     test "a timeout while calling another GenServer is reported nicely",
          %{sender_ref: ref, test_genserver: test_genserver} do
       {:ok, agent} = Agent.start_link(fn -> nil end)

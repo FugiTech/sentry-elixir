@@ -204,6 +204,22 @@ defmodule Sentry.EventTest do
       assert event.fingerprint == ["foo", "bar"]
     end
 
+    test "sanitizes pids in fingerprint entries" do
+      pid = self()
+
+      assert %Event{} =
+               event =
+               Event.create_event(
+                 fingerprint: [
+                   inspect({:send_exit_signal, pid, {:shutdown, :process_redistribution}})
+                 ]
+               )
+
+      assert event.fingerprint == [
+               "{:send_exit_signal, #PID<...>, {:shutdown, :process_redistribution}}"
+             ]
+    end
+
     test "fills in the exception interface when passing :exception and :stacktrace" do
       {:current_stacktrace, stacktrace} = Process.info(self(), :current_stacktrace)
 

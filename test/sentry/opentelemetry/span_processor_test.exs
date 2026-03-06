@@ -865,5 +865,112 @@ defmodule Sentry.Opentelemetry.SpanProcessorTest do
       assert async_child_span.op == "async_child"
       assert async_child_span.parent_span_id == async_parent_txn.contexts.trace.span_id
     end
+
+    @tag span_storage: true
+    test "does not duplicate completed descendants when intermediate parent finishes later" do
+      put_test_config(environment_name: "test", traces_sample_rate: 1.0)
+
+      Sentry.Test.start_collecting_sentry_reports()
+
+      test_pid = self()
+
+      task =
+        Tracer.with_span "sync_root" do
+          parent_ctx = :otel_ctx.get_current()
+
+          task =
+            Task.async(fn ->
+              token = :otel_ctx.attach(parent_ctx)
+
+              try do
+                Tracer.with_span "async_parent" do
+                  Tracer.with_span "async_child" do
+                    Process.sleep(1)
+                  end
+
+                  send(test_pid, :async_child_finished)
+
+                  receive do
+                    :finish_async_parent -> :ok
+                  end
+                end
+              after
+                :otel_ctx.detach(token)
+              end
+            end)
+
+          assert_receive :async_child_finished, 1_000
+          task
+        end
+
+      send(task.pid, :finish_async_parent)
+      Task.await(task)
+
+      transactions = Sentry.Test.pop_sentry_transactions()
+
+      sync_root_txn = Enum.find(transactions, &(&1.transaction == "sync_root"))
+      assert sync_root_txn != nil
+      refute Enum.any?(sync_root_txn.spans, &(&1.op == "async_child"))
+
+      async_parent_txn = Enum.find(transactions, &(&1.transaction == "async_parent"))
+      assert async_parent_txn != nil
+      assert Enum.count(async_parent_txn.spans, &(&1.op == "async_child")) == 1
+
+      all_async_child_spans =
+        transactions
+        |> Enum.flat_map(& &1.spans)
+        |> Enum.filter(&(&1.op == "async_child"))
+
+      assert length(all_async_child_spans) == 1
+    end
+  end
+
+  describe "transaction child span selection" do
+    test "excludes completed descendants behind incomplete ancestors" do
+      alias Sentry.OpenTelemetry.SpanRecord
+
+      descendants = [
+        %SpanRecord{
+          span_id: "incomplete_parent",
+          parent_span_id: "root",
+          trace_id: "trace123",
+          name: "incomplete_parent",
+          start_time: "2024-01-01T00:00:00.100Z",
+          end_time: nil
+        },
+        %SpanRecord{
+          span_id: "completed_grandchild",
+          parent_span_id: "incomplete_parent",
+          trace_id: "trace123",
+          name: "completed_grandchild",
+          start_time: "2024-01-01T00:00:00.200Z",
+          end_time: "2024-01-01T00:00:00.300Z"
+        },
+        %SpanRecord{
+          span_id: "completed_child",
+          parent_span_id: "root",
+          trace_id: "trace123",
+          name: "completed_child",
+          start_time: "2024-01-01T00:00:00.400Z",
+          end_time: "2024-01-01T00:00:00.500Z"
+        },
+        %SpanRecord{
+          span_id: "completed_descendant",
+          parent_span_id: "completed_child",
+          trace_id: "trace123",
+          name: "completed_descendant",
+          start_time: "2024-01-01T00:00:00.600Z",
+          end_time: "2024-01-01T00:00:00.700Z"
+        }
+      ]
+
+      selected =
+        Sentry.OpenTelemetry.SpanProcessor.select_transaction_child_spans("root", descendants)
+
+      selected_ids = Enum.map(selected, & &1.span_id)
+
+      assert selected_ids == ["completed_child", "completed_descendant"]
+      refute "completed_grandchild" in selected_ids
+    end
   end
 end

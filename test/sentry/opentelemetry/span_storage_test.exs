@@ -916,5 +916,47 @@ defmodule Sentry.OpenTelemetry.SpanStorageTest do
       assert remaining_span.span_id == "liveview_mount"
       assert remaining_span.end_time == nil
     end
+
+    @tag span_storage: true
+    test "remove_child_spans removes completed nested descendants under completed branches", %{
+      table_name: table_name
+    } do
+      completed_child = %SpanRecord{
+        span_id: "completed_child",
+        parent_span_id: "root",
+        trace_id: "trace123",
+        name: "completed_child",
+        start_time: "2024-01-01T00:00:00.100Z",
+        end_time: "2024-01-01T00:00:00.200Z"
+      }
+
+      completed_grandchild = %SpanRecord{
+        span_id: "completed_grandchild",
+        parent_span_id: "completed_child",
+        trace_id: "trace123",
+        name: "completed_grandchild",
+        start_time: "2024-01-01T00:00:00.300Z",
+        end_time: "2024-01-01T00:00:00.400Z"
+      }
+
+      in_progress_great_grandchild = %SpanRecord{
+        span_id: "in_progress_great_grandchild",
+        parent_span_id: "completed_grandchild",
+        trace_id: "trace123",
+        name: "in_progress_great_grandchild",
+        start_time: "2024-01-01T00:00:00.500Z",
+        end_time: nil
+      }
+
+      SpanStorage.store_span(completed_child, table_name: table_name)
+      SpanStorage.store_span(completed_grandchild, table_name: table_name)
+      SpanStorage.store_span(in_progress_great_grandchild, table_name: table_name)
+
+      SpanStorage.remove_child_spans("root", table_name: table_name)
+
+      refute SpanStorage.span_exists?("completed_child", table_name: table_name)
+      refute SpanStorage.span_exists?("completed_grandchild", table_name: table_name)
+      assert SpanStorage.span_exists?("in_progress_great_grandchild", table_name: table_name)
+    end
   end
 end
